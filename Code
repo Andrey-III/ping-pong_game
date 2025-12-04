@@ -1,0 +1,527 @@
+import pygame
+import sys
+import random
+
+# Инициализация
+pygame.init()
+pygame.mixer.init()
+
+# Окно
+SCREEN_WIDTH = 800
+SCREEN_HEIGHT = 600
+screen = pygame.display.set_mode((SCREEN_WIDTH, SCREEN_HEIGHT))
+pygame.display.set_caption("Пинг-понг")
+
+# Цвета
+WHITE = (255, 255, 255)
+RED = (255, 0, 0)
+BLUE = (0, 0, 255)
+BLACK = (0, 0, 0)
+GRAY = (200, 200, 200)
+GREEN = (0, 200, 0)
+DARK_GRAY = (100, 100, 100)
+
+# Фон
+try:
+    background = pygame.image.load("Tennis.jpg")
+    background = pygame.transform.scale(background, (SCREEN_WIDTH, SCREEN_HEIGHT))
+except:
+    background = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT))
+    background.fill((40, 120, 40))
+
+# Шрифты
+font = pygame.font.Font(None, 74)
+small_font = pygame.font.Font(None, 36)
+menu_font = pygame.font.Font(None, 50)
+
+# Звуки
+try:
+    bounce_sound = pygame.mixer.Sound("ping-pong-sound.wav")
+except:
+    bounce_sound = None
+
+def play_lobby_music():
+    if not pygame.mixer.music.get_busy():
+        try:
+            pygame.mixer.music.load("musicforlobby.mp3")
+            pygame.mixer.music.set_volume(0.5)
+            pygame.mixer.music.play(-1)
+        except:
+            pass
+def play_game_music():
+    global game_music_loaded
+    if not game_music_loaded:
+        try:
+            pygame.mixer.music.load("music_for_ping-pong.mp3")  # или .wav
+            pygame.mixer.music.set_volume(0.4)  # регулируйте громкость
+            pygame.mixer.music.play(-1)  # -1 = зацикливание
+            game_music_loaded = True
+        except Exception as e:
+            print(f"Не удалось загрузить музыку игры: {e}")
+play_lobby_music()
+game_music_loaded = False
+#  Класс ползунка 
+class Slider:
+    def __init__(self, x, y, w, min_val, max_val, step=1, val=None, label=""):
+        self.rect = pygame.Rect(x, y, w, 10)
+        self.min = min_val
+        self.max = max_val
+        self.step = step
+        self.val = val if val is not None else self.min
+        self.label = label
+        self.dragging = False
+
+    def set_from_mouse(self, x):
+        x = max(self.rect.left, min(x, self.rect.right))
+        ratio = (x - self.rect.left) / self.rect.w
+        steps = int((self.max - self.min) / self.step)
+        step_val = int(ratio * steps) * self.step
+        self.val = self.min + step_val
+        if self.val > self.max:
+            self.val = self.max
+
+    def handle_event(self, event, mouse_pos):
+        if event.type == pygame.MOUSEBUTTONDOWN:
+            if pygame.Rect(self.rect.left - 10, self.rect.top - 10, self.rect.w + 20, self.rect.h + 20).collidepoint(mouse_pos):
+                self.dragging = True
+                self.set_from_mouse(mouse_pos[0])
+        elif event.type == pygame.MOUSEBUTTONUP:
+            self.dragging = False
+        elif event.type == pygame.MOUSEMOTION and self.dragging:
+            self.set_from_mouse(mouse_pos[0])
+
+    def draw(self, screen):
+        pygame.draw.rect(screen, GRAY, self.rect, border_radius=5)
+        pygame.draw.rect(screen, BLACK, self.rect, 2, border_radius=5)
+        handle_x = self.rect.left + (self.val - self.min) / (self.max - self.min) * self.rect.w
+        pygame.draw.circle(screen, BLUE, (int(handle_x), self.rect.centery), 10)
+        label_text = small_font.render(f"{self.label}: {int(self.val) if self.step == 1 else self.val:.1f}", True, WHITE)
+        screen.blit(label_text, (self.rect.x, self.rect.y - 30))
+
+
+def draw_button(text, x, y, min_width, h, hover=False, color=None):
+    # Рендерим текст, чтобы измерить его
+    text_surf = menu_font.render(text, True, BLACK)
+    text_width = text_surf.get_width()
+    text_height = text_surf.get_height()
+
+    # Минимальная ширина — как была, но если текст шире — берём его ширину
+    final_width = max(min_width, text_width + 40)  # +40 — отступы слева и справа
+
+    # Центрируем текст
+    text_x = x + (final_width - text_width) // 2
+    text_y = y + (h - text_height) // 2
+
+    # Цвет фона
+    color = color or (GRAY if hover else WHITE)
+
+    # Рисуем кнопку
+    pygame.draw.rect(screen, color, (x, y, final_width, h), border_radius=10)
+    pygame.draw.rect(screen, BLACK, (x, y, final_width, h), 2, border_radius=10)
+
+    # Рисуем текст
+    screen.blit(text_surf, (text_x, text_y))
+
+    # Возвращаем хитбокс для проверки клика
+    return pygame.Rect(x, y, final_width, h)
+
+def draw_back_button(mouse_pos):
+    x, y, w, h = 650, 500, 130, 40
+    hover = 650 <= mouse_pos[0] <= 780 and 500 <= mouse_pos[1] <= 540
+    draw_button("Назад", x, y, w, h, hover)
+    return hover
+
+#  Игровые состояния 
+game_state = "menu"  # menu, training, choose_mode, vs_bot_difficulty, custom_setup, game, game_over
+two_player = False
+bot_difficulty = "normal"
+winner = ""
+
+
+
+#  Настройки по умолчанию 
+DEFAULT_SETTINGS = {
+    "ball_radius": 12,
+    "p1_height": 100,
+    "p2_height": 100,
+    "p1_speed": 12,
+    "p2_speed": 12,
+    "ball_speed": 5,
+    "ball_accel": 0.2,
+    "max_ball_speed": 18,
+    "win_score": 10,
+}
+
+custom_settings = DEFAULT_SETTINGS.copy()
+# Ползунки 
+sliders = []
+
+def create_sliders():
+    global sliders
+    sliders = [
+        Slider(150, 100, 500, 2, 30, 1, custom_settings["ball_radius"], "Размер мяча"),
+        Slider(150, 160, 500, 50, 200, 5, custom_settings["p1_height"], "Высота ракетки 1"),
+        Slider(150, 220, 500, 50, 200, 5, custom_settings["p2_height"], "Высота ракетки 2"),
+        Slider(150, 280, 500, 2, 20, 1, custom_settings["p1_speed"], "Скорость ракетки 1"),
+        Slider(150, 340, 500, 2, 20, 1, custom_settings["p2_speed"], "Скорость ракетки 2"),
+        Slider(150, 400, 500, 2, 10, 0.5, custom_settings["ball_speed"], "Нач. скорость мяча"),
+        Slider(150, 460, 500, 0.1, 2.0, 0.1, custom_settings["ball_accel"], "Ускорение мяча"),
+        Slider(150, 520, 500, 1, 70, 1, custom_settings["win_score"], "Очков до победы"),
+    ]
+
+create_sliders()
+
+# === Позиции ===
+RACKET_WIDTH = 20
+p1_x, p1_y = 50, SCREEN_HEIGHT // 2
+p2_x, p2_y = SCREEN_WIDTH - 70, SCREEN_HEIGHT // 2
+ball_x, ball_y = SCREEN_WIDTH // 2, SCREEN_HEIGHT // 2
+ball_speed_x, ball_speed_y = 0, 0
+score1 = 0
+score2 = 0
+waiting_for_start = True
+countdown = 3
+countdown_timer = 0
+
+def reset_ball():
+    global ball_x, ball_y, ball_speed_x, ball_speed_y, waiting_for_start, countdown, countdown_timer
+    # Мяч в центр
+    ball_x = SCREEN_WIDTH // 2
+    ball_y = SCREEN_HEIGHT // 2
+    # Скорость
+    speed = custom_settings["ball_speed"]
+    ball_speed_x = speed * random.choice([-1, 1])
+    ball_speed_y = speed * random.choice([-1, 1])
+    # Таймер отсчёта
+    waiting_for_start = True
+    countdown = 3
+    countdown_timer = pygame.time.get_ticks()
+    global p1_y, p2_y
+    p1_y = SCREEN_HEIGHT // 2 - custom_settings["p1_height"] // 2
+    p2_y = SCREEN_HEIGHT // 2 - custom_settings["p2_height"] // 2
+
+def reset_game():
+    global score1, score2, p1_y, p2_y
+    score1 = 0
+    score2 = 0
+    p1_y = SCREEN_HEIGHT // 2 - custom_settings["p1_height"] // 2
+    p2_y = SCREEN_HEIGHT // 2 - custom_settings["p2_height"] // 2
+    reset_ball()
+
+#  Основной цикл 
+clock = pygame.time.Clock()
+running = True
+
+while running:
+    mouse_pos = pygame.mouse.get_pos()
+
+    #  События 
+    for event in pygame.event.get():
+        if event.type == pygame.QUIT:
+            running = False
+
+        if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            # Кнопка "Назад"
+            if game_state != "menu" and draw_back_button(mouse_pos):
+                game_state = "menu"
+                play_lobby_music()
+                continue
+
+            # Меню 
+            if game_state == "menu":
+                if 300 <= mouse_pos[0] <= 500:
+                    if 200 <= mouse_pos[1] <= 260:
+                        game_state = "training"
+                    elif 300 <= mouse_pos[1] <= 360:
+                        game_state = "choose_mode"
+                    elif 400 <= mouse_pos[1] <= 460:
+                        running = False
+
+            #Выбор режима после "Играть" 
+            elif game_state == "choose_mode":
+                if 300 <= mouse_pos[0] <= 500:
+                    if 200 <= mouse_pos[1] <= 260:
+                        two_player = True
+                        custom_settings = DEFAULT_SETTINGS.copy()  
+                        game_state = "game"
+                        pygame.mixer.music.stop()
+                        reset_game()
+                    elif 300 <= mouse_pos[1] <= 360:
+                        two_player = False
+                        custom_settings = DEFAULT_SETTINGS.copy() 
+                        game_state = "vs_bot_difficulty"
+                    elif 400 <= mouse_pos[1] <= 460:
+                        game_state = "custom_setup"
+                        create_sliders()
+
+            
+            elif game_state == "vs_bot_difficulty":
+                if 200 <= mouse_pos[1] <= 260:
+                    bot_difficulty = "easy"
+                elif 300 <= mouse_pos[1] <= 360:
+                    bot_difficulty = "normal"
+                elif 400 <= mouse_pos[1] <= 460:
+                    bot_difficulty = "hard"
+                game_state = "game"
+                custom_settings = DEFAULT_SETTINGS.copy()  
+                pygame.mixer.music.stop()
+                reset_game()
+
+            # Произвольная игра — выбор режима и старт 
+            elif game_state == "custom_setup":
+                if 200 <= mouse_pos[0] <= 350 and 50 <= mouse_pos[1] <= 100:
+                    two_player = True
+                elif 450 <= mouse_pos[0] <= 600 and 50 <= mouse_pos[1] <= 100:
+                    two_player = False
+                elif 300 <= mouse_pos[0] <= 500 and 550 <= mouse_pos[1] <= 610:
+                    for s in sliders:
+                        if "Размер мяча" in s.label:
+                            custom_settings["ball_radius"] = max(2, int(round(s.val)))  # минимум 2
+                        elif "Высота ракетки 1" in s.label:
+                            custom_settings["p1_height"] = max(20, int(round(s.val)))
+                        elif "Высота ракетки 2" in s.label:
+                            custom_settings["p2_height"] = max(20, int(round(s.val)))
+                        elif "Скорость ракетки 1" in s.label:
+                            custom_settings["p1_speed"] = max(1, int(round(s.val)))
+                        elif "Скорость ракетки 2" in s.label:
+                            custom_settings["p2_speed"] = max(1, int(round(s.val)))
+                        elif "Нач. скорость мяча" in s.label:
+                            custom_settings["ball_speed"] = max(1.0, float(s.val))
+                        elif "Ускорение мяча" in s.label:
+                            custom_settings["ball_accel"] = max(0.0, float(s.val))
+                        elif "Очков до победы" in s.label:
+                            custom_settings["win_score"] = max(1, int(round(s.val)))
+                    game_state = "game"
+                    pygame.mixer.music.stop()
+                    reset_game()
+
+            # Экран победы 
+            elif game_state == "game_over":
+                if 300 <= mouse_pos[0] <= 500 and 400 <= mouse_pos[1] <= 460:
+                    game_state = "menu"
+                    reset_game()
+
+            # Обработка ползунков
+            if game_state == "custom_setup":
+                for slider in sliders:
+                    slider.handle_event(event, mouse_pos)
+
+    screen.blit(background, (0, 0))
+    # Накладываем тёмный слой (полупрозрачный)
+    overlay = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT))
+    overlay.set_alpha(230)  # Прозрачность: 0 = прозрачный, 255 = непрозрачный
+    overlay.fill(BLACK)
+    screen.blit(overlay, (0, 0))
+
+    #  Меню 
+    if game_state == "menu":
+        play_lobby_music()
+        draw_button("Обучение", 300, 200, 200, 60, (300 <= mouse_pos[0] <= 500 and 200 <= mouse_pos[1] <= 260))
+        draw_button("Играть", 300, 300, 200, 60, (300 <= mouse_pos[0] <= 500 and 300 <= mouse_pos[1] <= 360))
+        draw_button("Выход", 300, 400, 200, 60, (300 <= mouse_pos[0] <= 500 and 400 <= mouse_pos[1] <= 460))
+
+    #  Выбор режима 
+    elif game_state == "choose_mode":
+        draw_button("На двоих", 300, 200, 200, 60, (300 <= mouse_pos[0] <= 500 and 200 <= mouse_pos[1] <= 260))
+        draw_button("Против бота", 300, 300, 200, 60, (300 <= mouse_pos[0] <= 500 and 300 <= mouse_pos[1] <= 360))
+        draw_button("Произвольная игра", 300, 400, 200, 60, (300 <= mouse_pos[0] <= 500 and 400 <= mouse_pos[1] <= 460))
+        draw_back_button(mouse_pos)
+
+    #  Сложность бота 
+    elif game_state == "vs_bot_difficulty":
+        draw_button("Лёгкий", 300, 200, 200, 60, (300 <= mouse_pos[0] <= 500 and 200 <= mouse_pos[1] <= 260))
+        draw_button("Средний", 300, 300, 200, 60, (300 <= mouse_pos[0] <= 500 and 300 <= mouse_pos[1] <= 360))
+        draw_button("Сложный", 300, 400, 200, 60, (300 <= mouse_pos[0] <= 500 and 400 <= mouse_pos[1] <= 460))
+        draw_back_button(mouse_pos)
+
+    #  Произвольная игра — настройки 
+    elif game_state == "custom_setup":
+        title = menu_font.render("Произвольная игра", True, WHITE)
+        screen.blit(title, (SCREEN_WIDTH // 2 - title.get_width() // 2, 10))
+
+        mode_text = small_font.render("Режим игры:", True, WHITE)
+        screen.blit(mode_text, (300, 30))
+
+        p1_color = GREEN if two_player else GRAY
+        p2_color = GREEN if not two_player else GRAY
+        draw_button("На двоих", 200, 50, 150, 50, color=p1_color, hover=(200 <= mouse_pos[0] <= 350 and 50 <= mouse_pos[1] <= 100))
+        draw_button("Против бота", 450, 50, 150, 50, color=p2_color, hover=(450 <= mouse_pos[0] <= 600 and 50 <= mouse_pos[1] <= 100))
+
+        # Отрисовка всех ползунков
+        for slider in sliders:
+            slider.draw(screen)
+
+        # Кнопка "Начать игру"
+        start_hover = 300 <= mouse_pos[0] <= 500 and 550 <= mouse_pos[1] <= 610
+        draw_button("Начать игру", 300, 550, 200, 60, hover=start_hover)
+
+        draw_back_button(mouse_pos)
+
+    # Обучение 
+    elif game_state == "training":
+        draw_text = lambda text, font, color, x, y: screen.blit(font.render(text, True, color), (x, y))
+        draw_text("Правила игры:", menu_font, WHITE, 50, 100)
+        draw_text("1. Игрок 1 (слева): W/S — движение ракетки", small_font, WHITE, 70, 180)
+        draw_text("2. Игрок 2 (справа): стрелки вверх/вниз", small_font, WHITE, 70, 230)
+        if not two_player:
+            draw_text("3. Против бота: ракетка двигается автоматически", small_font, WHITE, 70, 280)
+        draw_text("4. Цель: набрать больше очков, отбивая мяч.", small_font, WHITE, 70, 330)
+        draw_text("5. Очки засчитываются, если мяч уходит за", small_font, WHITE, 70, 380)
+        draw_text("   противоположную границу.", small_font, WHITE, 70, 410)
+        draw_back_button(mouse_pos)
+
+    #  Игровой процесс 
+    elif game_state == "game":
+        keys = pygame.key.get_pressed()
+
+        # Обновляем параметры из настроек
+        RACKET_HEIGHT_1 = custom_settings["p1_height"]
+        RACKET_HEIGHT_2 = custom_settings["p2_height"]
+        P1_SPEED = custom_settings["p1_speed"]
+        P2_SPEED = custom_settings["p2_speed"]
+        BALL_ACCEL = custom_settings["ball_accel"]
+        MAX_BALL_SPEED = custom_settings["max_ball_speed"]
+
+        if not waiting_for_start:
+            # Движение игрока 1
+            if keys[pygame.K_w] and p1_y > 0:
+                p1_y -= P1_SPEED
+            if keys[pygame.K_s] and p1_y + RACKET_HEIGHT_1 < SCREEN_HEIGHT:
+                p1_y += P1_SPEED
+
+            # Режим: на двоих
+            if two_player:
+                if keys[pygame.K_UP] and p2_y > 0:
+                    p2_y -= P2_SPEED
+                if keys[pygame.K_DOWN] and p2_y + RACKET_HEIGHT_2 < SCREEN_HEIGHT:
+                    p2_y += P2_SPEED
+            # Режим: бот
+            else:
+                difficulty = 1.0
+                if bot_difficulty == "easy":
+                    difficulty = 0.6
+                elif bot_difficulty == "normal":
+                    difficulty = 1.0
+                elif bot_difficulty == "hard":
+                    difficulty = 1.5
+
+                target_y = ball_y - RACKET_HEIGHT_2 // 2
+                if p2_y < target_y:
+                    p2_y = min(p2_y + P2_SPEED * difficulty, target_y)
+                elif p2_y > target_y:
+                    p2_y = max(p2_y - P2_SPEED * difficulty, target_y)
+
+        # Отсчёт перед стартом
+        if waiting_for_start:
+            current_time = pygame.time.get_ticks()
+            if current_time - countdown_timer >= 1000:
+                countdown -= 1
+                countdown_timer = current_time
+                if countdown < 0:
+                    waiting_for_start = False
+        else:
+            ball_x += ball_speed_x
+            ball_y += ball_speed_y
+
+            # Отскок от верха и низа
+            if ball_y - custom_settings["ball_radius"] <= 0 or ball_y + custom_settings["ball_radius"] >= SCREEN_HEIGHT:
+                ball_speed_y *= -1
+                if bounce_sound:
+                    bounce_sound.play()
+
+            # Отскок от ракетки 1 (слева)
+            if (ball_x - custom_settings["ball_radius"] <= p1_x + RACKET_WIDTH and
+                    p1_y <= ball_y <= p1_y + RACKET_HEIGHT_1):
+                ball_speed_x *= -(1 + BALL_ACCEL)
+                ball_speed_y *= (1 + BALL_ACCEL * 0.5)
+                if abs(ball_speed_x) > MAX_BALL_SPEED:
+                    ball_speed_x = MAX_BALL_SPEED if ball_speed_x > 0 else -MAX_BALL_SPEED
+                ball_x = p1_x + RACKET_WIDTH + custom_settings["ball_radius"]
+                if bounce_sound:
+                    bounce_sound.play()
+
+            # Отскок от ракетки 2 (справа)
+            if (ball_x + custom_settings["ball_radius"] >= p2_x and
+                    p2_y <= ball_y <= p2_y + RACKET_HEIGHT_2):
+                ball_speed_x *= -(1 + BALL_ACCEL)
+                ball_speed_y *= (1 + BALL_ACCEL * 0.5)
+                if abs(ball_speed_x) > MAX_BALL_SPEED:
+                    ball_speed_x = MAX_BALL_SPEED if ball_speed_x > 0 else -MAX_BALL_SPEED
+                ball_x = p2_x - custom_settings["ball_radius"]
+                if bounce_sound:
+                    bounce_sound.play()
+
+            # Очки
+            if ball_x - custom_settings["ball_radius"] < 0:
+                score2 += 1
+                reset_ball()
+            if ball_x + custom_settings["ball_radius"] > SCREEN_WIDTH:
+                score1 += 1
+                reset_ball()
+
+            # Проверка победы
+            if score1 >= custom_settings["win_score"]:
+                game_state = "game_over"
+                winner = "Игрок 1 победил!"
+                reset_game()  # Сбрасываем всё: счёт, мяч и позиции ракеток
+                play_lobby_music()
+            elif score2 >= custom_settings["win_score"]:
+                game_state = "game_over"
+                winner = "Игрок 2 победил!" if two_player else "Бот победил!"
+                reset_game()  # Тоже сбрасываем всё
+                play_lobby_music()
+
+        # Отрисовка
+        screen.blit(background, (0, 0))
+        pygame.draw.rect(screen, RED, (p1_x, p1_y, RACKET_WIDTH, RACKET_HEIGHT_1))
+        pygame.draw.rect(screen, BLUE, (p2_x, p2_y, RACKET_WIDTH, RACKET_HEIGHT_2))
+        if not waiting_for_start:
+            speed = abs(ball_speed_x)
+            max_speed = custom_settings["max_ball_speed"]
+
+            if speed < max_speed * 0.5:
+                ball_color = (255, 255, 255)  # Белый — медленно
+            elif speed < max_speed:
+                ball_color = (255, 100, 100)  # Розовый — средне
+            else:
+                ball_color = (255, 0, 0)  # Красный — быстро!
+
+            pygame.draw.circle(screen, ball_color, (int(ball_x), int(ball_y)), custom_settings["ball_radius"])
+
+        # Счёт
+        score_text = font.render(f"{score1} — {score2}", True, WHITE)
+        score_rect = score_text.get_rect(center=(SCREEN_WIDTH // 2, 30))
+        screen.blit(score_text, score_rect)
+
+        # Отсчёт
+        if waiting_for_start:
+            if countdown > 0:
+                count_text = menu_font.render(str(countdown), True, WHITE)
+            elif countdown == 0:
+                count_text = menu_font.render("0", True, WHITE)
+            else:
+                count_text = menu_font.render("Старт!", True, WHITE)
+            count_rect = count_text.get_rect(center=(SCREEN_WIDTH // 2, SCREEN_HEIGHT // 2))
+            screen.blit(count_text, count_rect)
+
+        draw_back_button(mouse_pos)
+
+    #  Экран победы 
+    elif game_state == "game_over":
+        screen.fill(BLACK)
+        win_text = font.render(winner, True, WHITE)
+        win_rect = win_text.get_rect(center=(SCREEN_WIDTH // 2, SCREEN_HEIGHT // 2 - 50))
+        screen.blit(win_text, win_rect)
+
+        menu_hover = 300 <= mouse_pos[0] <= 500 and 400 <= mouse_pos[1] <= 460
+        draw_button("В меню", 300, 400, 200, 60, hover=menu_hover)
+
+        draw_back_button(mouse_pos)
+
+    # Обновление экрана
+    pygame.display.flip()
+    clock.tick(60)
+
+# Выход
+pygame.quit()
+sys.exit()
